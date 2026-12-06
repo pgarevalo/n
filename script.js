@@ -1,3 +1,10 @@
+const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
+const MAX_TITLE_LENGTH = 120;
+const ALLOWED_FONT_SIZES = new Set(['12px', '14px', '16px', '18px', '20px', '24px']);
+const CONTROL_AND_BIDI_RE = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
+const INVALID_FILENAME_CHARS_RE = /[<>:"/\\|?*]/g;
+const WINDOWS_RESERVED_NAME_RE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+
 let notes = [];
 let activeNoteId = null;
 let saveTimer = null;
@@ -26,6 +33,53 @@ function generateId() {
     return id;
 }
 
+function sanitizeTitle(raw, fallback = 'Untitled') {
+    if (typeof raw !== 'string') return fallback;
+    const cleaned = raw.replace(CONTROL_AND_BIDI_RE, '').trim().slice(0, MAX_TITLE_LENGTH);
+    return cleaned || fallback;
+}
+
+function sanitizeFileName(rawTitle) {
+    const cleaned = (typeof rawTitle === 'string' ? rawTitle : '')
+        .replace(CONTROL_AND_BIDI_RE, '')
+        .replace(INVALID_FILENAME_CHARS_RE, '_')
+        .replace(/\.txt$/i, '')
+        .replace(/^[\s.]+|[\s.]+$/g, '')
+        .replace(/\s+/g, ' ')
+        .slice(0, 100);
+
+    let base = cleaned || 'Note';
+    if (WINDOWS_RESERVED_NAME_RE.test(base)) {
+        base = `${base}_note`;
+    }
+    return `${base}.txt`;
+}
+
+function sanitizeNotesList(rawNotes) {
+    if (!Array.isArray(rawNotes)) return [];
+    const seenIds = new Set();
+    const valid = [];
+
+    for (const item of rawNotes) {
+        if (!item || typeof item !== 'object') continue;
+        let id = item.id;
+        const validId =
+            (typeof id === 'string' && id.length > 0) ||
+            (typeof id === 'number' && Number.isFinite(id));
+        if (!validId || seenIds.has(id)) {
+            id = generateId();
+        }
+        seenIds.add(id);
+
+        valid.push({
+            id,
+            title: sanitizeTitle(item.title, `Note ${valid.length + 1}`),
+            content: typeof item.content === 'string' ? item.content : ''
+        });
+    }
+    return valid;
+}
+
 function getNextNoteTitle() {
     let num = notes.length + 1;
     while (notes.some(n => n.title === `Note ${num}`)) {
@@ -35,8 +89,9 @@ function getNextNoteTitle() {
 }
 
 function ensureValidState(rawNotes, rawActiveId) {
-    if (Array.isArray(rawNotes) && rawNotes.length > 0) {
-        notes = rawNotes;
+    const sanitized = sanitizeNotesList(rawNotes);
+    if (sanitized.length > 0) {
+        notes = sanitized;
     } else {
         notes = [{ id: generateId(), title: 'Note 1', content: '' }];
     }
@@ -46,6 +101,13 @@ function ensureValidState(rawNotes, rawActiveId) {
     } else {
         activeNoteId = notes[0].id;
     }
+}
+
+function applyFontSize(size) {
+    const validSize = ALLOWED_FONT_SIZES.has(size) ? size : '12px';
+    noteArea.style.fontSize = validSize;
+    fontSizeSelect.value = validSize;
+    return validSize;
 }
 
 // 1. INITIALIZE
@@ -58,15 +120,12 @@ chrome.storage.local.get(['allNotes', 'lastActiveId', 'theme', 'fontSize'], (dat
     }
 
     // Theme setup
-    const currentTheme = data && data.theme
-        ? data.theme
-        : (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    const savedTheme = data && (data.theme === 'dark' || data.theme === 'light') ? data.theme : null;
+    const currentTheme = savedTheme || (window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
     applyTheme(currentTheme);
 
     // Font size setup
-    const savedFontSize = (data && data.fontSize) || '12px';
-    noteArea.style.fontSize = savedFontSize;
-    fontSizeSelect.value = savedFontSize;
+    applyFontSize(data && data.fontSize);
 
     renderTabs();
     loadActiveNote();
@@ -77,13 +136,12 @@ if (chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
         if (areaName !== 'local') return;
 
-        if (changes.theme && changes.theme.newValue) {
+        if (changes.theme && (changes.theme.newValue === 'dark' || changes.theme.newValue === 'light')) {
             applyTheme(changes.theme.newValue);
         }
 
         if (changes.fontSize && changes.fontSize.newValue) {
-            noteArea.style.fontSize = changes.fontSize.newValue;
-            fontSizeSelect.value = changes.fontSize.newValue;
+            applyFontSize(changes.fontSize.newValue);
         }
 
         if (changes.allNotes) {
@@ -93,8 +151,8 @@ if (chrome.storage.onChanged) {
                 return;
             }
 
-            const newNotes = changes.allNotes.newValue;
-            if (!Array.isArray(newNotes) || newNotes.length === 0) return;
+            const newNotes = sanitizeNotesList(changes.allNotes.newValue);
+            if (newNotes.length === 0) return;
 
             const hasPendingLocalEdit = saveTimer !== null;
             const localContent = noteArea.value;
@@ -140,8 +198,7 @@ themeBtn.onclick = () => {
 };
 
 fontSizeSelect.onchange = () => {
-    const size = fontSizeSelect.value;
-    noteArea.style.fontSize = size;
+    const size = applyFontSize(fontSizeSelect.value);
     chrome.storage.local.set({ fontSize: size });
 };
 
@@ -252,7 +309,11 @@ function saveAllData() {
 
 function createAndOpenNote(title, content) {
     saveCurrentNote();
-    const newNote = { id: generateId(), title, content };
+    const newNote = {
+        id: generateId(),
+        title: sanitizeTitle(title, getNextNoteTitle()),
+        content: typeof content === 'string' ? content : ''
+    };
     notes.push(newNote);
     activeNoteId = newNote.id;
     renderTabs();
@@ -296,6 +357,7 @@ function renameTab(id, element) {
     isRenaming = true;
     const input = document.createElement('input');
     input.className = 'tab-input';
+    input.maxLength = MAX_TITLE_LENGTH;
     input.value = note.title;
     input.addEventListener('click', (e) => e.stopPropagation());
     input.addEventListener('dblclick', (e) => e.stopPropagation());
@@ -311,9 +373,9 @@ function renameTab(id, element) {
         isRenaming = false;
 
         if (shouldSave) {
-            const trimmed = input.value.trim();
-            if (trimmed !== '') {
-                note.title = trimmed;
+            const sanitized = sanitizeTitle(input.value, '');
+            if (sanitized !== '') {
+                note.title = sanitized;
                 saveAllData();
             }
         }
@@ -358,8 +420,7 @@ window.addEventListener('pagehide', flushPendingSave);
 // 5. FILE IO
 downloadBtn.addEventListener('click', async () => {
     const activeNote = notes.find(n => n.id === activeNoteId);
-    const rawTitle = (activeNote && activeNote.title ? activeNote.title : 'Note').trim() || 'Note';
-    const fileName = /\.txt$/i.test(rawTitle) ? rawTitle : `${rawTitle}.txt`;
+    const fileName = sanitizeFileName(activeNote ? activeNote.title : 'Note');
 
     if ('showSaveFilePicker' in window) {
         try {
@@ -392,9 +453,20 @@ fileInput.onchange = (e) => {
     const file = e.target.files && e.target.files[0];
     if (!file) return;
 
+    if (typeof file.size === 'number' && file.size > MAX_FILE_SIZE_BYTES) {
+        fileInput.value = '';
+        statusText.textContent = 'File too large (max 2 MB)';
+        alert('File is too large. Maximum supported size is 2 MB.');
+        return;
+    }
+
     const reader = new FileReader();
     reader.onload = (ev) => {
-        const title = file.name.replace(/\.txt$/i, '').trim() || 'Untitled';
+        if (typeof ev.target.result !== 'string') {
+            statusText.textContent = 'Failed to open file';
+            return;
+        }
+        const title = sanitizeTitle(file.name.replace(/\.txt$/i, ''), 'Untitled');
         createAndOpenNote(title, ev.target.result);
     };
     reader.onerror = () => {

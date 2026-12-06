@@ -2,8 +2,11 @@
   "manifest_version": 3,
   "name": "N",
   "description": "Minimalist and simple full-tab notepad for distraction-free writing.",
-  "version": "1.6",
+  "version": "1.6.1",
   "permissions": ["storage"],
+  "content_security_policy": {
+    "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+  },
   "action": {
     "default_title": "Open N",
     "default_icon": "icon.png"
