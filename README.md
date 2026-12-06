@@ -39,7 +39,8 @@
 
 - `manifest.json`: Extension configuration and permissions.
 - `background.js`: Handles the extension icon click to launch the app.
-- `notepad.html`: The main user interface and styling.
+- `notepad.html`: The main user interface markup.
+- `styles.css`: Styling and light/dark theme definitions (externalized for strict CSP).
 - `script.js`: Logic for tab management, storage, file I/O, and UI themes.
 - `icon.png`: The extension's visual identity.
 
