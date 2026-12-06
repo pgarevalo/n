@@ -13,8 +13,9 @@
 - **Manual Dark Mode:** Toggle between light and dark themes with a single click.
 - **Adjustable Font Size:** Customize the editor text size (12px to 24px) for better readability.
 - **Rename Tabs:** Double-click any tab title to rename it.
-- **File Interoperability:** - **Open File:** Import `.txt` files directly into a new tab.
-  - **Save As:** Export your current note to your computer using the native File System API.
+- **File Interoperability:**
+  - **Open File:** Import `.txt` files directly into a new tab.
+  - **Save As:** Export your current note to your computer using the native File System API (with download fallback).
 - **Persistence:** Your open tabs, active note, theme preference, and font size are all remembered even if you close the browser.
 
 ## 🚀 Installation
@@ -22,8 +23,8 @@
 1. Open Google Chrome and navigate to the extension [website](https://chromewebstore.google.com/detail/n/fofdgmnmjnnlgkhnocpgcmdogcfaihcm).
 2. Click the **"Add to Chrome"** button.
 3. Navigate to `chrome://extensions/`.
-5. Go to the N extension and click the **"Details"** button.
-6. Enable the 'Pin to toolbar' option to have access to the **N** icon in your extension toolbar.
+4. Go to the N extension and click the **"Details"** button.
+5. Enable the 'Pin to toolbar' option to have access to the **N** icon in your extension toolbar.
 
 ## 🛠️ Usage
 
@@ -49,4 +50,4 @@ This extension requires:
 
 ## 📄 License
 
-This project is open-source and available under the [MIT License](LICENSE).
+This project is open-source and available under the [Apache License 2.0](LICENSE).
