@@ -1,6 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Note</title>
     <style>
         :root {
@@ -36,6 +38,9 @@
             display: flex; background: var(--toolbar-bg);
             border-bottom: 1px solid var(--border-color);
             padding: 4px 5px 0 5px; gap: 2px;
+            overflow-x: auto; overflow-y: hidden;
+            flex-shrink: 0;
+            scrollbar-width: thin;
         }
 
         .tab {
@@ -44,6 +49,14 @@
             border: 1px solid var(--border-color); border-bottom: none;
             font-size: 11px; background: var(--btn-bg);
             border-radius: 3px 3px 0 0; color: var(--text-color);
+            flex-shrink: 0; white-space: nowrap;
+            max-width: 180px;
+        }
+
+        .tab-title {
+            overflow: hidden;
+            text-overflow: ellipsis;
+            white-space: nowrap;
         }
 
         .tab.active {
@@ -58,6 +71,7 @@
         #add-tab-btn {
             background: none; border: none; cursor: pointer;
             font-size: 16px; color: var(--text-color); padding: 0 8px;
+            flex-shrink: 0;
         }
 
         #note-area { 
@@ -74,6 +88,7 @@
             display: flex; gap: 10px; padding: 5px 10px;
             background: var(--toolbar-bg); border-top: 1px solid var(--border-color);
             align-items: center; font-size: 11px;
+            flex-shrink: 0;
         }
 
         button, select {
@@ -84,12 +99,16 @@
         }
 
         #status { color: #888; margin-left: auto; }
-        .tab-input { font-size: 11px; width: 80px; border: 1px solid var(--active-tab-color); outline: none; }
+        .tab-input {
+            font-size: 11px; width: 90px;
+            border: 1px solid var(--active-tab-color); outline: none;
+            background: var(--bg-color); color: var(--text-color);
+        }
     </style>
 </head>
 <body>
-    <div class="tab-bar" id="tab-bar">
-        <button id="add-tab-btn">+</button>
+    <div class="tab-bar" id="tab-bar" role="tablist">
+        <button id="add-tab-btn" title="New note" aria-label="New note">+</button>
     </div>
     <textarea id="note-area" spellcheck="false" placeholder="Start typing..."></textarea>
     <div class="toolbar">
