@@ -34,6 +34,7 @@
 - **Theme Toggle:** Use the **Dark Mode / Light Mode** button in the bottom toolbar to switch styles manually.
 - **Font Size:** Use the dropdown menu in the toolbar to adjust the text size.
 - **Closing Notes:** Click the `×` on a tab to delete it (requires confirmation).
+- **Feedback:** Click the feedback icon in the bottom-right toolbar to open a GitHub issue.
 
 ## 📂 Project Structure
 
