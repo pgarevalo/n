@@ -14,8 +14,8 @@
 - **Adjustable Font Size:** Customize the editor text size (12px to 24px) for better readability.
 - **Rename Tabs:** Double-click any tab title to rename it.
 - **File Interoperability:**
-  - **Open File:** Import `.txt` files directly into a new tab.
-  - **Save As:** Export your current note to your computer using the native File System API (with download fallback).
+  - **Open File:** Import `.txt` and `.md` files directly into a new tab.
+  - **Save As:** Export your current note as `.txt` or `.md` to your computer using the native File System API (with download fallback).
 - **Persistence:** Your open tabs, active note, theme preference, and font size are all remembered even if you close the browser.
 
 ## 🚀 Installation

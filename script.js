@@ -39,11 +39,20 @@ function sanitizeTitle(raw, fallback = 'Untitled') {
     return cleaned || fallback;
 }
 
-function sanitizeFileName(rawTitle) {
+function getNoteExtension(note) {
+    if (note && typeof note.title === 'string') {
+        if (/\.md$/i.test(note.title.trim())) return '.md';
+        if (/\.txt$/i.test(note.title.trim())) return '.txt';
+    }
+    return note && note.fileExt === '.md' ? '.md' : '.txt';
+}
+
+function sanitizeFileName(rawTitle, extension = '.txt') {
+    const ext = extension === '.md' ? '.md' : '.txt';
     const cleaned = (typeof rawTitle === 'string' ? rawTitle : '')
         .replace(CONTROL_AND_BIDI_RE, '')
         .replace(INVALID_FILENAME_CHARS_RE, '_')
-        .replace(/\.txt$/i, '')
+        .replace(/\.(txt|md)$/i, '')
         .replace(/^[\s.]+|[\s.]+$/g, '')
         .replace(/\s+/g, ' ')
         .slice(0, 100);
@@ -52,7 +61,7 @@ function sanitizeFileName(rawTitle) {
     if (WINDOWS_RESERVED_NAME_RE.test(base)) {
         base = `${base}_note`;
     }
-    return `${base}.txt`;
+    return `${base}${ext}`;
 }
 
 function sanitizeNotesList(rawNotes) {
@@ -74,7 +83,8 @@ function sanitizeNotesList(rawNotes) {
         valid.push({
             id,
             title: sanitizeTitle(item.title, `Note ${valid.length + 1}`),
-            content: typeof item.content === 'string' ? item.content : ''
+            content: typeof item.content === 'string' ? item.content : '',
+            fileExt: item.fileExt === '.md' ? '.md' : '.txt'
         });
     }
     return valid;
@@ -307,12 +317,13 @@ function saveAllData() {
     );
 }
 
-function createAndOpenNote(title, content) {
+function createAndOpenNote(title, content, fileExt = '.txt') {
     saveCurrentNote();
     const newNote = {
         id: generateId(),
         title: sanitizeTitle(title, getNextNoteTitle()),
-        content: typeof content === 'string' ? content : ''
+        content: typeof content === 'string' ? content : '',
+        fileExt: fileExt === '.md' ? '.md' : '.txt'
     };
     notes.push(newNote);
     activeNoteId = newNote.id;
@@ -420,17 +431,35 @@ window.addEventListener('pagehide', flushPendingSave);
 // 5. FILE IO
 downloadBtn.addEventListener('click', async () => {
     const activeNote = notes.find(n => n.id === activeNoteId);
-    const fileName = sanitizeFileName(activeNote ? activeNote.title : 'Note');
+    const defaultExt = getNoteExtension(activeNote);
+    const fileName = sanitizeFileName(activeNote ? activeNote.title : 'Note', defaultExt);
+    const fileTypes = defaultExt === '.md'
+        ? [
+            { description: 'Markdown', accept: { 'text/markdown': ['.md'] } },
+            { description: 'Text', accept: { 'text/plain': ['.txt'] } }
+        ]
+        : [
+            { description: 'Text', accept: { 'text/plain': ['.txt'] } },
+            { description: 'Markdown', accept: { 'text/markdown': ['.md'] } }
+        ];
 
     if ('showSaveFilePicker' in window) {
         try {
             const handle = await window.showSaveFilePicker({
                 suggestedName: fileName,
-                types: [{ description: 'Text', accept: { 'text/plain': ['.txt'] } }]
+                types: fileTypes
             });
             const writable = await handle.createWritable();
             await writable.write(noteArea.value);
             await writable.close();
+
+            if (activeNote && handle && typeof handle.name === 'string') {
+                const savedExt = /\.md$/i.test(handle.name) ? '.md' : '.txt';
+                if (activeNote.fileExt !== savedExt) {
+                    activeNote.fileExt = savedExt;
+                    saveAllData();
+                }
+            }
         } catch (err) {
             if (err && err.name !== 'AbortError') {
                 statusText.textContent = 'Export failed';
@@ -438,7 +467,8 @@ downloadBtn.addEventListener('click', async () => {
             }
         }
     } else {
-        const blob = new Blob([noteArea.value], { type: 'text/plain;charset=utf-8' });
+        const mimeType = defaultExt === '.md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8';
+        const blob = new Blob([noteArea.value], { type: mimeType });
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -466,8 +496,9 @@ fileInput.onchange = (e) => {
             statusText.textContent = 'Failed to open file';
             return;
         }
-        const title = sanitizeTitle(file.name.replace(/\.txt$/i, ''), 'Untitled');
-        createAndOpenNote(title, ev.target.result);
+        const fileExt = /\.md$/i.test(file.name) ? '.md' : '.txt';
+        const title = sanitizeTitle(file.name.replace(/\.(txt|md)$/i, ''), 'Untitled');
+        createAndOpenNote(title, ev.target.result, fileExt);
     };
     reader.onerror = () => {
         statusText.textContent = 'Failed to open file';
