@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>notekip</title>
+    <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+    <div class="tab-bar" id="tab-bar" role="tablist">
+        <button type="button" id="add-tab-btn" title="New note" aria-label="New note">+</button>
+    </div>
+
+    <main class="workspace" id="workspace">
+        <section class="pane pane-left" id="pane-left" aria-label="Rich text editor pane">
+            <header class="pane-header">
+                <span class="pane-title">Rich Text</span>
+                <span class="pane-hint">Hover buttons below for Markdown syntax</span>
+            </header>
+
+            <div
+                id="editor"
+                class="rich-editor"
+                contenteditable="true"
+                role="textbox"
+                aria-multiline="true"
+                aria-label="Rich text editor"
+                data-placeholder="Start writing here... Use the buttons below to format text and see the Markdown on the right."
+            ></div>
+
+            <div class="link-bar" id="link-bar" hidden>
+                <label for="link-url-input" class="link-bar-label">Link URL:</label>
+                <input type="url" id="link-url-input" class="link-url-input" placeholder="https://example.com" autocomplete="off">
+                <button type="button" id="link-apply-btn">Apply</button>
+                <button type="button" id="link-remove-btn" hidden>Remove</button>
+                <button type="button" id="link-cancel-btn">Cancel</button>
+            </div>
+
+            <div class="fmt-toolbar" role="toolbar" aria-label="Markdown formatting">
+                <div class="toolbar-group" role="group" aria-label="Inline formatting">
+                    <button type="button" class="fmt-btn" data-command="bold" data-tooltip="Bold (Ctrl+B) · **text**" aria-label="Bold"><strong>Bold</strong></button>
+                    <button type="button" class="fmt-btn" data-command="italic" data-tooltip="Italic (Ctrl+I) · *text*" aria-label="Italic"><em>Italic</em></button>
+                    <button type="button" class="fmt-btn" data-command="inlineCode" data-tooltip="Inline Code (Ctrl+E) · `code`" aria-label="Inline Code"><code>Code</code></button>
+                    <button type="button" class="fmt-btn" data-command="codeBlock" data-tooltip="Code Block · ```code```" aria-label="Code Block">Code Block</button>
+                </div>
+
+                <span class="toolbar-sep" aria-hidden="true"></span>
+
+                <div class="toolbar-group" role="group" aria-label="Headings">
+                    <button type="button" class="fmt-btn" data-command="h1" data-tooltip="Heading 1 (Title) · # Heading" aria-label="Heading 1">H1</button>
+                    <button type="button" class="fmt-btn" data-command="h2" data-tooltip="Heading 2 (Subtitle) · ## Heading" aria-label="Heading 2">H2</button>
+                    <button type="button" class="fmt-btn" data-command="h3" data-tooltip="Heading 3 (Section) · ### Heading" aria-label="Heading 3">H3</button>
+                </div>
+
+                <span class="toolbar-sep" aria-hidden="true"></span>
+
+                <div class="toolbar-group" role="group" aria-label="Lists, quotes, and links">
+                    <button type="button" class="fmt-btn" data-command="ul" data-tooltip="Bullet List · - item" aria-label="Bullet List">• List</button>
+                    <button type="button" class="fmt-btn" data-command="ol" data-tooltip="Numbered List · 1. item" aria-label="Numbered List">1. List</button>
+                    <button type="button" class="fmt-btn" data-command="quote" data-tooltip="Blockquote · > quote" aria-label="Blockquote">Quote</button>
+                    <button type="button" class="fmt-btn" data-command="link" data-tooltip="Link (Ctrl+K) · [text](url)" aria-label="Link">Link</button>
+                </div>
+            </div>
+        </section>
+
+        <div
+            id="divider"
+            class="split-divider"
+            role="separator"
+            aria-orientation="vertical"
+            aria-label="Resize rich text and markdown panes"
+            title="Drag to resize · Double-click to reset"
+        ></div>
+
+        <section class="pane pane-right" id="pane-right" aria-label="Note and Markdown pane">
+            <header class="pane-header" id="right-pane-header">
+                <span class="pane-title">Markdown</span>
+                <button type="button" id="copy-btn" class="pane-action-btn" title="Copy Markdown to clipboard">Copy Markdown</button>
+            </header>
+
+            <textarea
+                id="note-area"
+                spellcheck="false"
+                aria-label="Note editor"
+                placeholder="Start typing..."
+            ></textarea>
+        </section>
+    </main>
+
+    <footer class="toolbar" role="toolbar" aria-label="Notepad controls">
+        <input type="file" id="file-input" accept=".txt,.md,text/plain,text/markdown">
+
+        <select id="font-size" title="Font Size" aria-label="Font size">
+            <option value="12px">12px</option>
+            <option value="14px">14px</option>
+            <option value="16px">16px</option>
+            <option value="18px">18px</option>
+            <option value="20px">20px</option>
+            <option value="24px">24px</option>
+        </select>
+
+        <button type="button" id="theme-btn">Dark Mode</button>
+        <button type="button" id="open-btn">Open File</button>
+        <button type="button" id="download-btn">Save As...</button>
+        <button type="button" id="mode-btn" title="Toggle Rich Text to Markdown helper (Ctrl+Shift+M)" aria-pressed="false">MD Helper</button>
+
+        <span id="status" aria-live="polite">Auto-saved</span>
+
+        <a id="feedback-link" href="https://github.com/pgarevalo/notekip/issues/new" target="_blank" rel="noopener noreferrer" title="Send feedback" aria-label="Send feedback">
+            <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 2.5h11a1 1 0 0 1 1 1v7.5a1 1 0 0 1-1 1H6l-3 2.5V12h-.5a1 1 0 0 1-1-1V3.5a1 1 0 0 1 1-1z"/>
+                <line x1="8" y1="5.2" x2="8" y2="8"/>
+                <circle cx="8" cy="10.1" r="0.75" fill="currentColor" stroke="none"/>
+            </svg>
+        </a>
+    </footer>
+
+    <script src="markdown.js"></script>
+    <script src="script.js"></script>
+</body>
+</html>
