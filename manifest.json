@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "N - Minimalist Full-Tab Notepad",
-  "short_name": "N",
-  "description": "Minimalist and simple full-tab notepad for distraction-free writing.",
-  "version": "1.7.1",
+  "name": "notekip",
+  "short_name": "notekip",
+  "description": "Minimalist and simple full-tab Notepad Chrome extension with text and markdown support",
+  "version": "2.0.0",
   "permissions": ["storage"],
   "content_security_policy": {
     "extension_pages": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
   },
   "action": {
-    "default_title": "Open N",
+    "default_title": "Open notekip",
     "default_icon": "icon.png"
   },
   "background": {

@@ -1,5 +1,5 @@
 chrome.action.onClicked.addListener(() => {
   chrome.tabs.create({
-    url: 'notepad.html'
+    url: 'notekip.html'
   });
 });
