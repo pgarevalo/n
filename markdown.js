@@ -8,7 +8,7 @@
 
     const ALLOWED_TAGS = new Set([
         'P', 'DIV', 'BR', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6',
-        'STRONG', 'B', 'EM', 'I', 'CODE', 'PRE',
+        'STRONG', 'B', 'EM', 'I', 'DEL', 'S', 'STRIKE', 'CODE', 'PRE',
         'UL', 'OL', 'LI', 'BLOCKQUOTE', 'A', 'HR'
     ]);
 
@@ -24,6 +24,15 @@
     const HTTP_PREFIX_RE = /^https?:\/\//i;
     const SCHEME_PREFIX_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
     const SAFE_LANG_RE = /^[a-zA-Z0-9_.+-]{1,32}$/;
+    const ESCAPABLE_PUNCT_RE = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+    const SIMPLE_EMAIL_RE = /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
+    const FRONTMATTER_OPEN_RE = /^---[ \t]*$/;
+    const FRONTMATTER_CLOSE_RE = /^(?:---|\.\.\.)[ \t]*$/;
+    const FRONTMATTER_KEY_RE = /^[A-Za-z0-9_.-]+[ \t]*:/;
+    const TASK_ITEM_RE = /^\[([ xX])\](?:[ \t]+(.*)|$)/;
+    const TABLE_DELIM_CELL_RE = /^:?-{1,}:?$/;
+    const MAX_FRONTMATTER_LINES = 200;
+    const MAX_LINK_DEST_SCAN = 4096;
 
     function parseSafeUrl(rawUrl) {
         if (typeof rawUrl !== 'string') return '';
@@ -200,6 +209,10 @@
 
         if (tag === 'EM' || tag === 'I') {
             return wrapInline(serializeInlineChildren(node), '*');
+        }
+
+        if (tag === 'DEL' || tag === 'S' || tag === 'STRIKE') {
+            return wrapInline(serializeInlineChildren(node), '~~');
         }
 
         if (tag === 'CODE') {
@@ -398,6 +411,29 @@
 
     // --- Markdown -> Safe DOM Fragment parser ---
 
+    function slugifyHeading(text) {
+        const cleaned = cleanText(String(text || ''))
+            .toLowerCase()
+            .trim()
+            .replace(/[^\p{L}\p{N}\s_-]/gu, '')
+            .replace(/[ \t]+/g, '-')
+            .replace(/^-+|-+$/g, '');
+        return cleaned || 'section';
+    }
+
+    function allocateHeadingSlug(text, slugCounts) {
+        const base = slugifyHeading(text);
+        const count = slugCounts.get(base) || 0;
+        slugCounts.set(base, count + 1);
+        return count === 0 ? base : `${base}-${count}`;
+    }
+
+    function parseSafeHttpUrl(rawUrl) {
+        const safe = parseSafeUrl(rawUrl);
+        if (!safe || !HTTP_PREFIX_RE.test(safe)) return '';
+        return safe;
+    }
+
     function isWordChar(ch) {
         return Boolean(ch && /[A-Za-z0-9]/.test(ch));
     }
@@ -427,12 +463,17 @@
         return -1;
     }
 
-    function findClosingDelimiter(text, startIdx, delim, requireWordBoundary, failedBacktickCounts) {
+    function findClosingDelimiter(text, startIdx, delim, requireWordBoundary, failedBacktickCounts, isPreview) {
         const delimLen = delim.length;
         const delimChar = delim[0];
         let i = startIdx;
 
         while (i <= text.length - delimLen) {
+            if (isPreview && text[i] === '\\' && i + 1 < text.length && ESCAPABLE_PUNCT_RE.test(text[i + 1])) {
+                i += 2;
+                continue;
+            }
+
             // Skip inline code spans so delimiters inside `...` are ignored
             if (text[i] === '`') {
                 let tickCount = 0;
@@ -456,7 +497,7 @@
                 const candidateIdx =
                     run === delimLen
                         ? i
-                        : run === 3 && delimLen < 3
+                        : delimChar !== '~' && run === 3 && delimLen < 3
                             ? i + (run - delimLen)
                             : -1;
                 if (candidateIdx !== -1 && candidateIdx > startIdx) {
@@ -476,11 +517,15 @@
         return -1;
     }
 
-    function buildBracketMatchMap(text, failedBacktickCounts) {
+    function buildBracketMatchMap(text, failedBacktickCounts, isPreview) {
         const map = new Map();
         const stack = [];
         let i = 0;
         while (i < text.length) {
+            if (isPreview && text[i] === '\\' && i + 1 < text.length && ESCAPABLE_PUNCT_RE.test(text[i + 1])) {
+                i += 2;
+                continue;
+            }
             if (text[i] === '`') {
                 let run = 0;
                 while (i + run < text.length && text[i + run] === '`') run += 1;
@@ -499,28 +544,186 @@
         return map;
     }
 
-    function findUrlClose(text, openParenIdx) {
-        let depth = 0;
-        for (let i = openParenIdx; i < text.length; i += 1) {
-            const ch = text[i];
-            if (/\s/.test(ch)) return -1;
-            if (ch === '(') {
-                depth += 1;
-            } else if (ch === ')') {
-                depth -= 1;
-                if (depth === 0) return i;
+    function parseLinkDestination(text, openParenIdx) {
+        if (text[openParenIdx] !== '(') return null;
+        const limit = Math.min(text.length, openParenIdx + MAX_LINK_DEST_SCAN);
+        let i = openParenIdx + 1;
+        while (i < limit && (text[i] === ' ' || text[i] === '\t')) {
+            i += 1;
+        }
+        if (i >= limit) return null;
+
+        let href = '';
+        if (text[i] === '<') {
+            const closeAngle = text.indexOf('>', i + 1);
+            if (closeAngle === -1 || closeAngle >= limit) return null;
+            href = text.slice(i + 1, closeAngle).trim();
+            if (!href || /[\n<]/.test(href)) return null;
+            i = closeAngle + 1;
+        } else {
+            const destStart = i;
+            let depth = 0;
+            while (i < limit) {
+                const ch = text[i];
+                if (/\s/.test(ch)) break;
+                if (ch === '(') {
+                    depth += 1;
+                } else if (ch === ')') {
+                    if (depth === 0) break;
+                    depth -= 1;
+                }
+                i += 1;
+            }
+            if (depth !== 0) return null;
+            href = text.slice(destStart, i).trim();
+        }
+
+        if (!href) return null;
+
+        while (i < limit && (text[i] === ' ' || text[i] === '\t')) {
+            i += 1;
+        }
+
+        let title = '';
+        if (i < limit && (text[i] === '"' || text[i] === "'")) {
+            const quote = text[i];
+            i += 1;
+            let titleBuf = '';
+            let closed = false;
+            while (i < limit) {
+                const ch = text[i];
+                if (ch === '\n') return null;
+                if (ch === '\\' && i + 1 < limit && (text[i + 1] === quote || text[i + 1] === '\\')) {
+                    titleBuf += text[i + 1];
+                    i += 2;
+                    continue;
+                }
+                if (ch === quote) {
+                    closed = true;
+                    i += 1;
+                    break;
+                }
+                titleBuf += ch;
+                i += 1;
+            }
+            if (!closed) return null;
+            title = titleBuf;
+            while (i < limit && (text[i] === ' ' || text[i] === '\t')) {
+                i += 1;
             }
         }
-        return -1;
+
+        if (i >= limit || text[i] !== ')') return null;
+        return { href, title, closeParen: i };
     }
 
-    function parseInlineMarkdown(text, doc) {
+    function createSafeAnchor(href, title, doc, isPreview) {
+        const anchor = doc.createElement('a');
+        anchor.setAttribute('href', href);
+        anchor.setAttribute('rel', 'noopener noreferrer');
+        if (isPreview && HTTP_PREFIX_RE.test(href)) {
+            anchor.setAttribute('target', '_blank');
+        }
+        if (title) {
+            anchor.setAttribute('title', title);
+        }
+        return anchor;
+    }
+
+    function createImagePlaceholder(altText, rawHref, title, doc, insideLink) {
+        const wrapper = doc.createElement('span');
+        wrapper.className = insideLink
+            ? 'md-image-placeholder md-image-badge'
+            : 'md-image-placeholder';
+        if (title) {
+            wrapper.setAttribute('title', title);
+        }
+
+        const tag = doc.createElement('span');
+        tag.className = 'md-image-tag';
+        tag.textContent = 'IMG';
+        wrapper.appendChild(tag);
+
+        const label = doc.createElement('span');
+        label.className = 'md-image-alt';
+        label.textContent = (altText || '').trim() || 'Image';
+        wrapper.appendChild(label);
+
+        const safeHttpUrl = parseSafeHttpUrl(rawHref);
+        if (!insideLink && safeHttpUrl) {
+            const link = doc.createElement('a');
+            link.className = 'md-image-link';
+            link.setAttribute('href', safeHttpUrl);
+            link.setAttribute('target', '_blank');
+            link.setAttribute('rel', 'noopener noreferrer');
+            link.setAttribute('title', safeHttpUrl);
+            link.textContent = 'Open ↗';
+            wrapper.appendChild(link);
+        }
+
+        return wrapper;
+    }
+
+    function trimBareUrlTrailing(raw) {
+        let url = raw;
+        while (url.length > 0) {
+            const last = url[url.length - 1];
+            if (/[.,;:!?]/.test(last)) {
+                url = url.slice(0, -1);
+                continue;
+            }
+            if (last === ')') {
+                let opens = 0;
+                let closes = 0;
+                for (let k = 0; k < url.length; k += 1) {
+                    if (url[k] === '(') opens += 1;
+                    else if (url[k] === ')') closes += 1;
+                }
+                if (closes > opens) {
+                    url = url.slice(0, -1);
+                    continue;
+                }
+            } else if (last === ']') {
+                let opens = 0;
+                let closes = 0;
+                for (let k = 0; k < url.length; k += 1) {
+                    if (url[k] === '[') opens += 1;
+                    else if (url[k] === ']') closes += 1;
+                }
+                if (closes > opens) {
+                    url = url.slice(0, -1);
+                    continue;
+                }
+            } else if (last === '}') {
+                let opens = 0;
+                let closes = 0;
+                for (let k = 0; k < url.length; k += 1) {
+                    if (url[k] === '{') opens += 1;
+                    else if (url[k] === '}') closes += 1;
+                }
+                if (closes > opens) {
+                    url = url.slice(0, -1);
+                    continue;
+                }
+            }
+            break;
+        }
+        return url;
+    }
+
+    function parseInlineMarkdown(text, doc, opts) {
         const fragment = doc.createDocumentFragment();
         if (!text) return fragment;
 
+        const isPreview = Boolean(opts && opts.isPreview);
+        const insideLink = Boolean(opts && opts.insideLink);
+
         const failedBacktickCounts = new Set();
         const failedDelimiters = new Set();
-        const bracketMap = text.includes('](') ? buildBracketMatchMap(text, failedBacktickCounts) : null;
+        const lastCloseParen = text.lastIndexOf(')');
+        const bracketMap = lastCloseParen !== -1 && text.includes('](')
+            ? buildBracketMatchMap(text, failedBacktickCounts, isPreview)
+            : null;
 
         let buffer = '';
         let i = 0;
@@ -534,6 +737,13 @@
 
         while (i < text.length) {
             const ch = text[i];
+
+            // 0. Backslash escape (Preview mode)
+            if (isPreview && ch === '\\' && i + 1 < text.length && ESCAPABLE_PUNCT_RE.test(text[i + 1])) {
+                buffer += text[i + 1];
+                i += 2;
+                continue;
+            }
 
             // 1. Inline code: `code` or `` `code` ``
             if (ch === '`') {
@@ -564,33 +774,135 @@
                 continue;
             }
 
-            // 2. Link: [label](url) — skip image syntax ![alt](url)
-            if (ch === '[' && bracketMap && (i === 0 || text[i - 1] !== '!')) {
-                const closeBracket = bracketMap.has(i) ? bracketMap.get(i) : -1;
-                if (closeBracket !== -1 && text[closeBracket + 1] === '(') {
-                    const closeParen = findUrlClose(text, closeBracket + 1);
-                    if (closeParen !== -1) {
-                        const rawLabel = text.slice(i + 1, closeBracket);
-                        const rawHref = text.slice(closeBracket + 2, closeParen).trim();
-                        if (rawHref && isSafeUrl(rawHref)) {
-                            flushText();
-                            const anchor = doc.createElement('a');
-                            anchor.setAttribute('href', rawHref);
-                            anchor.setAttribute('rel', 'noopener noreferrer');
-                            if (rawLabel) {
-                                anchor.appendChild(parseInlineMarkdown(rawLabel, doc));
-                            } else {
-                                anchor.textContent = rawHref;
-                            }
-                            fragment.appendChild(anchor);
-                            i = closeParen + 1;
-                            continue;
-                        }
+            // 2. Safe image placeholder in Preview mode: ![alt](url "title")
+            if (isPreview && ch === '!' && text[i + 1] === '[' && bracketMap) {
+                const closeBracket = bracketMap.has(i + 1) ? bracketMap.get(i + 1) : -1;
+                if (closeBracket !== -1 && closeBracket + 1 < lastCloseParen && text[closeBracket + 1] === '(') {
+                    const dest = parseLinkDestination(text, closeBracket + 1);
+                    if (dest) {
+                        const rawAlt = text.slice(i + 2, closeBracket);
+                        flushText();
+                        fragment.appendChild(
+                            createImagePlaceholder(rawAlt, dest.href, dest.title, doc, insideLink)
+                        );
+                        i = dest.closeParen + 1;
+                        continue;
                     }
                 }
             }
 
-            // 3. Bold + Italic, Bold, Italic (* or _)
+            // 3. Link: [label](url "title") — skip image syntax ![alt](url)
+            if (!insideLink && ch === '[' && bracketMap && (i === 0 || text[i - 1] !== '!')) {
+                const closeBracket = bracketMap.has(i) ? bracketMap.get(i) : -1;
+                if (closeBracket !== -1 && closeBracket + 1 < lastCloseParen && text[closeBracket + 1] === '(') {
+                    const dest = parseLinkDestination(text, closeBracket + 1);
+                    if (dest && isSafeUrl(dest.href)) {
+                        const rawLabel = text.slice(i + 1, closeBracket);
+                        flushText();
+                        const anchor = createSafeAnchor(dest.href, dest.title, doc, isPreview);
+                        if (rawLabel) {
+                            anchor.appendChild(
+                                parseInlineMarkdown(rawLabel, doc, { isPreview, insideLink: true })
+                            );
+                        } else {
+                            anchor.textContent = dest.href;
+                        }
+                        fragment.appendChild(anchor);
+                        i = dest.closeParen + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // 4. Angle-bracket autolinks in Preview mode: <https://...>, <mailto:...>, <user@example.com>
+            if (isPreview && !insideLink && ch === '<') {
+                let end = i + 1;
+                while (end < text.length && text[end] !== '>' && text[end] !== '<' && !/\s/.test(text[end])) {
+                    end += 1;
+                }
+                if (end > i + 1 && end < text.length && text[end] === '>') {
+                    const candidate = text.slice(i + 1, end);
+                    let href = '';
+                    let display = candidate;
+                    if (HTTP_PREFIX_RE.test(candidate) || /^mailto:/i.test(candidate)) {
+                        const safe = parseSafeUrl(candidate);
+                        if (safe) {
+                            href = safe;
+                            display = /^mailto:/i.test(candidate) ? candidate.slice(7) : candidate;
+                        }
+                    } else if (SIMPLE_EMAIL_RE.test(candidate)) {
+                        const safe = parseSafeUrl(`mailto:${candidate}`);
+                        if (safe) {
+                            href = safe;
+                            display = candidate;
+                        }
+                    }
+                    if (href) {
+                        flushText();
+                        const anchor = createSafeAnchor(href, '', doc, true);
+                        anchor.textContent = display;
+                        fragment.appendChild(anchor);
+                        i = end + 1;
+                        continue;
+                    }
+                }
+            }
+
+            // 5. Bare URL autolinks in Preview mode: https://... or http://...
+            if (
+                isPreview &&
+                !insideLink &&
+                (ch === 'h' || ch === 'H') &&
+                (i === 0 || /[\s([{]/.test(text[i - 1])) &&
+                HTTP_PREFIX_RE.test(text.slice(i, i + 8))
+            ) {
+                let end = i;
+                while (end < text.length && !/[\s<>"']/.test(text[end])) {
+                    end += 1;
+                }
+                const trimmedUrl = trimBareUrlTrailing(text.slice(i, end));
+                const safeHref = parseSafeHttpUrl(trimmedUrl);
+                if (safeHref) {
+                    flushText();
+                    const anchor = createSafeAnchor(safeHref, '', doc, true);
+                    anchor.textContent = trimmedUrl;
+                    fragment.appendChild(anchor);
+                    i += trimmedUrl.length;
+                    continue;
+                }
+            }
+
+            // 6. Strikethrough: ~~text~~
+            if (ch === '~' && text[i + 1] === '~' && text[i + 2] !== '~' && (i === 0 || text[i - 1] !== '~')) {
+                const nextChar = text[i + 2] || '';
+                if (nextChar && !/\s/.test(nextChar) && !failedDelimiters.has('~~')) {
+                    const closeIdx = findClosingDelimiter(
+                        text,
+                        i + 2,
+                        '~~',
+                        false,
+                        failedBacktickCounts,
+                        isPreview
+                    );
+                    if (closeIdx !== -1 && closeIdx > i + 2) {
+                        const inner = text.slice(i + 2, closeIdx);
+                        flushText();
+                        const delEl = doc.createElement('del');
+                        delEl.appendChild(parseInlineMarkdown(inner, doc, { isPreview, insideLink }));
+                        fragment.appendChild(delEl);
+                        i = closeIdx + 2;
+                        continue;
+                    }
+                    if (closeIdx === -1) {
+                        failedDelimiters.add('~~');
+                    }
+                }
+                buffer += '~~';
+                i += 2;
+                continue;
+            }
+
+            // 7. Bold + Italic, Bold, Italic (* or _)
             if (ch === '*' || ch === '_') {
                 const requireWordBoundary = ch === '_';
                 const prevChar = i > 0 ? text[i - 1] : '';
@@ -610,7 +922,8 @@
                             i + run,
                             delim,
                             requireWordBoundary,
-                            failedBacktickCounts
+                            failedBacktickCounts,
+                            isPreview
                         );
                         if (closeIdx !== -1 && closeIdx > i + run) {
                             const inner = text.slice(i + run, closeIdx);
@@ -618,16 +931,22 @@
                             if (run === 3) {
                                 const strongEl = doc.createElement('strong');
                                 const emEl = doc.createElement('em');
-                                emEl.appendChild(parseInlineMarkdown(inner, doc));
+                                emEl.appendChild(
+                                    parseInlineMarkdown(inner, doc, { isPreview, insideLink })
+                                );
                                 strongEl.appendChild(emEl);
                                 fragment.appendChild(strongEl);
                             } else if (run === 2) {
                                 const strongEl = doc.createElement('strong');
-                                strongEl.appendChild(parseInlineMarkdown(inner, doc));
+                                strongEl.appendChild(
+                                    parseInlineMarkdown(inner, doc, { isPreview, insideLink })
+                                );
                                 fragment.appendChild(strongEl);
                             } else {
                                 const emEl = doc.createElement('em');
-                                emEl.appendChild(parseInlineMarkdown(inner, doc));
+                                emEl.appendChild(
+                                    parseInlineMarkdown(inner, doc, { isPreview, insideLink })
+                                );
                                 fragment.appendChild(emEl);
                             }
                             i = closeIdx + run;
@@ -698,14 +1017,177 @@
         return count >= 3;
     }
 
-    function isBlockStart(line) {
+    function splitTableRow(line) {
+        const trimmed = line.trim();
+        if (!trimmed) return { cells: [], hasPipe: false, hasOuterPipe: false };
+
+        const cells = [];
+        let current = '';
+        let hasPipe = false;
+        let endedWithPipe = false;
+        let i = 0;
+        let inBackticks = 0;
+
+        while (i < trimmed.length) {
+            const ch = trimmed[i];
+
+            if (ch === '`') {
+                let run = 0;
+                while (i + run < trimmed.length && trimmed[i + run] === '`') {
+                    run += 1;
+                }
+                if (inBackticks === 0) {
+                    inBackticks = run;
+                } else if (inBackticks === run) {
+                    inBackticks = 0;
+                }
+                current += trimmed.slice(i, i + run);
+                i += run;
+                continue;
+            }
+
+            if (inBackticks === 0 && ch === '\\' && trimmed[i + 1] === '|') {
+                current += '|';
+                i += 2;
+                continue;
+            }
+
+            if (inBackticks === 0 && ch === '|') {
+                hasPipe = true;
+                endedWithPipe = i === trimmed.length - 1;
+                cells.push(current);
+                current = '';
+                i += 1;
+                continue;
+            }
+
+            current += ch;
+            i += 1;
+        }
+
+        cells.push(current);
+
+        const leadingPipe = trimmed.startsWith('|');
+        const trailingPipe = trimmed.length > 1 && endedWithPipe;
+
+        if (leadingPipe && cells.length > 0 && cells[0].trim() === '') {
+            cells.shift();
+        }
+        if (trailingPipe && cells.length > 0 && cells[cells.length - 1].trim() === '') {
+            cells.pop();
+        }
+
+        return {
+            cells: cells.map(c => c.trim()),
+            hasPipe,
+            hasOuterPipe: leadingPipe || trailingPipe
+        };
+    }
+
+    function parseTableAlignments(delimiterLine) {
+        const parsed = splitTableRow(delimiterLine);
+        if (!parsed.hasPipe || parsed.cells.length === 0) return null;
+        if (parsed.cells.length === 1 && !parsed.hasOuterPipe) return null;
+
+        const alignments = [];
+        for (const cell of parsed.cells) {
+            if (!TABLE_DELIM_CELL_RE.test(cell)) return null;
+            const left = cell.startsWith(':');
+            const right = cell.endsWith(':');
+            if (left && right) alignments.push('center');
+            else if (right) alignments.push('right');
+            else if (left) alignments.push('left');
+            else alignments.push('');
+        }
+        return alignments;
+    }
+
+    function matchTableStart(lines, idx) {
+        if (idx + 1 >= lines.length) return null;
+        const headerLine = lines[idx];
+        const delimLine = lines[idx + 1];
+        if (!headerLine || !delimLine) return null;
+        if (!headerLine.includes('|') || !delimLine.includes('|')) return null;
+
+        const header = splitTableRow(headerLine);
+        const alignments = parseTableAlignments(delimLine);
+        if (!alignments || !header.hasPipe) return null;
+        if (header.cells.length !== alignments.length) return null;
+        if (header.cells.length === 1 && !header.hasOuterPipe) return null;
+        return { headerCells: header.cells, alignments };
+    }
+
+    function createCodeBlockElement(codeText, lang, doc, isPreview) {
+        const pre = doc.createElement('pre');
+        if (lang) pre.setAttribute('data-lang', lang);
+        const code = doc.createElement('code');
+        code.textContent = codeText;
+        pre.appendChild(code);
+
+        if (!isPreview) {
+            return pre;
+        }
+
+        const wrapper = doc.createElement('div');
+        wrapper.className = 'md-code-block';
+
+        const header = doc.createElement('div');
+        header.className = 'md-code-header';
+
+        const langSpan = doc.createElement('span');
+        langSpan.className = 'md-code-lang';
+        langSpan.textContent = lang || '';
+        header.appendChild(langSpan);
+
+        const copyButton = doc.createElement('button');
+        copyButton.type = 'button';
+        copyButton.className = 'md-code-copy-btn';
+        copyButton.textContent = 'Copy';
+        copyButton.setAttribute('aria-label', lang ? `Copy ${lang} code` : 'Copy code');
+        header.appendChild(copyButton);
+
+        wrapper.appendChild(header);
+        wrapper.appendChild(pre);
+        return wrapper;
+    }
+
+    function extractFrontmatter(lines) {
+        if (lines.length < 3 || !FRONTMATTER_OPEN_RE.test(lines[0])) {
+            return null;
+        }
+        const limit = Math.min(lines.length, MAX_FRONTMATTER_LINES + 2);
+        let closeIdx = -1;
+        let firstNonEmpty = '';
+
+        for (let i = 1; i < limit; i += 1) {
+            if (FRONTMATTER_CLOSE_RE.test(lines[i])) {
+                closeIdx = i;
+                break;
+            }
+            if (!firstNonEmpty && lines[i].trim() !== '') {
+                firstNonEmpty = lines[i].trim();
+            }
+        }
+
+        if (closeIdx === -1 || !firstNonEmpty || !FRONTMATTER_KEY_RE.test(firstNonEmpty)) {
+            return null;
+        }
+
+        return {
+            rawText: lines.slice(1, closeIdx).join('\n'),
+            nextIndex: closeIdx + 1
+        };
+    }
+
+    function isBlockStart(line, lines, idx, isPreview) {
         return (
             FENCE_OPEN_RE.test(line) ||
             HEADING_OPEN_RE.test(line) ||
             isHorizontalRule(line) ||
             QUOTE_RE.test(line) ||
             UL_ITEM_RE.test(line) ||
-            OL_ITEM_RE.test(line)
+            OL_ITEM_RE.test(line) ||
+            Boolean(isPreview && lines && typeof idx === 'number' && matchTableStart(lines, idx))
         );
     }
 
@@ -736,8 +1218,11 @@
         return null;
     }
 
-    function parseBlocks(lines, doc) {
+    function parseBlocks(lines, doc, state) {
         const fragment = doc.createDocumentFragment();
+        const isPreview = Boolean(state && state.isPreview);
+        const slugCounts = (state && state.slugCounts) || new Map();
+        const inlineOpts = { isPreview, insideLink: false };
         let i = 0;
 
         while (i < lines.length) {
@@ -765,12 +1250,7 @@
                 if (i < lines.length && closeRe.test(lines[i])) {
                     i += 1;
                 }
-                const pre = doc.createElement('pre');
-                if (lang) pre.setAttribute('data-lang', lang);
-                const code = doc.createElement('code');
-                code.textContent = codeLines.join('\n');
-                pre.appendChild(code);
-                fragment.appendChild(pre);
+                fragment.appendChild(createCodeBlockElement(codeLines.join('\n'), lang, doc, isPreview));
                 continue;
             }
 
@@ -779,7 +1259,11 @@
             if (headingMatch) {
                 const level = Math.min(6, Math.max(1, headingMatch.level));
                 const h = doc.createElement(`h${level}`);
-                h.appendChild(parseInlineMarkdown(headingMatch.content, doc));
+                h.appendChild(parseInlineMarkdown(headingMatch.content, doc, inlineOpts));
+                if (isPreview) {
+                    const slug = allocateHeadingSlug(h.textContent || headingMatch.content, slugCounts);
+                    h.setAttribute('data-md-anchor', slug);
+                }
                 fragment.appendChild(h);
                 i += 1;
                 continue;
@@ -802,12 +1286,12 @@
                     i += 1;
                 }
                 const bq = doc.createElement('blockquote');
-                bq.appendChild(parseBlocks(quoteLines, doc));
+                bq.appendChild(parseBlocks(quoteLines, doc, { isPreview, slugCounts }));
                 fragment.appendChild(bq);
                 continue;
             }
 
-            // 5. Lists (UL / OL, with nesting and indented code blocks)
+            // 5. Lists (UL / OL, with nesting, GFM task items in Preview, and indented code blocks)
             const firstItem = parseListItemLine(line);
             if (firstItem) {
                 const stack = [];
@@ -849,7 +1333,32 @@
                         }
 
                         const li = doc.createElement('li');
-                        li.appendChild(parseInlineMarkdown(item.content, doc));
+                        const taskMatch = isPreview && item.type === 'UL'
+                            ? item.content.match(TASK_ITEM_RE)
+                            : null;
+                        if (taskMatch) {
+                            const checked = taskMatch[1].toLowerCase() === 'x';
+                            const taskText = taskMatch[2] || '';
+                            stack[stack.length - 1].listEl.classList.add('md-task-list');
+                            li.classList.add('md-task-item');
+                            if (checked) li.classList.add('md-task-done');
+                            const checkbox = doc.createElement('input');
+                            checkbox.type = 'checkbox';
+                            checkbox.className = 'md-task-checkbox';
+                            checkbox.disabled = true;
+                            checkbox.checked = checked;
+                            if (checked) checkbox.setAttribute('checked', '');
+                            checkbox.setAttribute(
+                                'aria-label',
+                                checked ? 'Completed task' : 'Incomplete task'
+                            );
+                            li.appendChild(checkbox);
+                            if (taskText) {
+                                li.appendChild(parseInlineMarkdown(taskText, doc, inlineOpts));
+                            }
+                        } else {
+                            li.appendChild(parseInlineMarkdown(item.content, doc, inlineOpts));
+                        }
                         stack[stack.length - 1].listEl.appendChild(li);
                         stack[stack.length - 1].lastLi = li;
                         i += 1;
@@ -884,17 +1393,14 @@
                                 if (i < lines.length && closeNestedRe.test(lines[i])) {
                                     i += 1;
                                 }
-                                const pre = doc.createElement('pre');
-                                if (fLang) pre.setAttribute('data-lang', fLang);
-                                const code = doc.createElement('code');
-                                code.textContent = codeLines.join('\n');
-                                pre.appendChild(code);
-                                top.lastLi.appendChild(pre);
+                                top.lastLi.appendChild(
+                                    createCodeBlockElement(codeLines.join('\n'), fLang, doc, isPreview)
+                                );
                                 continue;
                             }
 
                             top.lastLi.appendChild(doc.createElement('br'));
-                            top.lastLi.appendChild(parseInlineMarkdown(rest, doc));
+                            top.lastLi.appendChild(parseInlineMarkdown(rest, doc, inlineOpts));
                             i += 1;
                             continue;
                         }
@@ -905,10 +1411,69 @@
                 continue;
             }
 
-            // 6. Paragraph (collect consecutive non-block lines)
+            // 6. GFM Table (Preview mode)
+            if (isPreview) {
+                const tableStart = matchTableStart(lines, i);
+                if (tableStart) {
+                    const { headerCells, alignments } = tableStart;
+                    const wrap = doc.createElement('div');
+                    wrap.className = 'md-table-wrap';
+                    const table = doc.createElement('table');
+
+                    const thead = doc.createElement('thead');
+                    const headerRow = doc.createElement('tr');
+                    for (let col = 0; col < alignments.length; col += 1) {
+                        const th = doc.createElement('th');
+                        if (alignments[col]) {
+                            th.className = `md-align-${alignments[col]}`;
+                        }
+                        th.appendChild(parseInlineMarkdown(headerCells[col] || '', doc, inlineOpts));
+                        headerRow.appendChild(th);
+                    }
+                    thead.appendChild(headerRow);
+                    table.appendChild(thead);
+
+                    i += 2;
+                    const tbody = doc.createElement('tbody');
+                    let bodyCount = 0;
+
+                    while (i < lines.length && lines[i].trim() !== '') {
+                        if (isBlockStart(lines[i], lines, i, false)) {
+                            break;
+                        }
+                        const rowParsed = splitTableRow(lines[i]);
+                        if (!rowParsed.hasPipe) {
+                            break;
+                        }
+                        const tr = doc.createElement('tr');
+                        for (let col = 0; col < alignments.length; col += 1) {
+                            const td = doc.createElement('td');
+                            if (alignments[col]) {
+                                td.className = `md-align-${alignments[col]}`;
+                            }
+                            td.appendChild(
+                                parseInlineMarkdown(rowParsed.cells[col] || '', doc, inlineOpts)
+                            );
+                            tr.appendChild(td);
+                        }
+                        tbody.appendChild(tr);
+                        bodyCount += 1;
+                        i += 1;
+                    }
+
+                    if (bodyCount > 0) {
+                        table.appendChild(tbody);
+                    }
+                    wrap.appendChild(table);
+                    fragment.appendChild(wrap);
+                    continue;
+                }
+            }
+
+            // 7. Paragraph (collect consecutive non-block lines)
             const paraLines = [];
             while (i < lines.length && lines[i].trim() !== '') {
-                if (paraLines.length > 0 && isBlockStart(lines[i])) {
+                if (paraLines.length > 0 && isBlockStart(lines[i], lines, i, isPreview)) {
                     break;
                 }
                 paraLines.push(lines[i]);
@@ -918,7 +1483,7 @@
             const p = doc.createElement('p');
             for (let j = 0; j < paraLines.length; j += 1) {
                 if (j > 0) p.appendChild(doc.createElement('br'));
-                p.appendChild(parseInlineMarkdown(paraLines[j], doc));
+                p.appendChild(parseInlineMarkdown(paraLines[j], doc, inlineOpts));
             }
             fragment.appendChild(p);
         }
@@ -926,15 +1491,41 @@
         return fragment;
     }
 
-    function markdownToFragment(markdown, doc) {
+    function markdownToFragment(markdown, doc, options) {
         const targetDoc = doc || (typeof document !== 'undefined' ? document : null);
         if (!targetDoc) return null;
         if (typeof markdown !== 'string' || !markdown.trim()) {
             return targetDoc.createDocumentFragment();
         }
+        const isPreview = Boolean(options && options.mode === 'preview');
         const normalized = cleanText(markdown);
         const lines = normalized.split('\n');
-        return parseBlocks(lines, targetDoc);
+        const rootFragment = targetDoc.createDocumentFragment();
+
+        let bodyLines = lines;
+        if (isPreview) {
+            const fm = extractFrontmatter(lines);
+            if (fm) {
+                const details = targetDoc.createElement('details');
+                details.className = 'md-frontmatter';
+                const summary = targetDoc.createElement('summary');
+                summary.className = 'md-frontmatter-summary';
+                summary.textContent = 'Frontmatter';
+                const pre = targetDoc.createElement('pre');
+                pre.className = 'md-frontmatter-body';
+                const code = targetDoc.createElement('code');
+                code.textContent = fm.rawText;
+                pre.appendChild(code);
+                details.appendChild(summary);
+                details.appendChild(pre);
+                rootFragment.appendChild(details);
+                bodyLines = lines.slice(fm.nextIndex);
+            }
+        }
+
+        const slugCounts = new Map();
+        rootFragment.appendChild(parseBlocks(bodyLines, targetDoc, { isPreview, slugCounts }));
+        return rootFragment;
     }
 
     // --- HTML Sanitizer (for rich text paste safety) ---
@@ -966,6 +1557,7 @@
             let normalizedTag = tag;
             if (tag === 'B') normalizedTag = 'STRONG';
             else if (tag === 'I') normalizedTag = 'EM';
+            else if (tag === 'S' || tag === 'STRIKE') normalizedTag = 'DEL';
 
             const cleanEl = doc.createElement(normalizedTag.toLowerCase());
 
@@ -1011,7 +1603,8 @@
         sanitizeHtml,
         sanitizeDomTree,
         normalizeHref,
-        isSafeUrl
+        isSafeUrl,
+        slugifyHeading
     };
 
     if (typeof module !== 'undefined' && module.exports) {
