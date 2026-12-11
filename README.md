@@ -8,6 +8,10 @@ Write plain notes with zero visual clutter—switch to **Preview** for a live sp
 |---|---|
 | ![Light Mode Screenshot](notekip-light.png) | ![Dark Mode Screenshot](notekip-dark.png) |
 
+### Markdown File Preview (Split Mode)
+
+![Markdown File Preview Screenshot](notekip-preview.png)
+
 ### Markdown Helper (Split Mode)
 
 ![Markdown Helper Screenshot](notekip-markdown.png)
