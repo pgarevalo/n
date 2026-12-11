@@ -10,7 +10,10 @@
     } = window.NotekipMarkdown;
 
     const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2 MB
+    const MAX_DROPPED_FILES = 10;
     const MAX_TITLE_LENGTH = 120;
+    const VALID_MODES = new Set(['plain', 'preview', 'split']);
+    const SUPPORTED_FILE_EXT_RE = /\.(txt|md)$/i;
     const ALLOWED_FONT_SIZES = new Set(['12px', '14px', '16px', '18px', '20px', '24px']);
     const DEFAULT_FONT_SIZE = '14px';
     const CONTROL_AND_BIDI_RE = /[\u0000-\u001F\u007F\u202A-\u202E\u2066-\u2069]/g;
@@ -21,6 +24,7 @@
     const COPY_BTN_LABEL = 'Copy Markdown';
 
     const PLACEHOLDER_PLAIN = 'Start typing...';
+    const PLACEHOLDER_PREVIEW = '# Write Markdown here... live preview appears on the right';
     const PLACEHOLDER_SPLIT = '# Markdown code will appear here... (editable too)';
 
     let notes = [];
@@ -30,10 +34,14 @@
     let statusTimer = null;
     let previewTimer = null;
     let copyTimer = null;
+    let anchorHighlightTimer = null;
+    let anchorHighlightEl = null;
     let isRenaming = false;
+    let dragDepth = 0;
     let savedSelectionRange = null;
     let activeLinkElement = null;
     const ownWriteTokens = new Set();
+    const codeCopyTimers = new WeakMap();
 
     // DOM references
     const tabBar = document.getElementById('tab-bar');
@@ -41,10 +49,14 @@
     const workspace = document.getElementById('workspace');
     const paneLeft = document.getElementById('pane-left');
     const paneRight = document.getElementById('pane-right');
+    const panePreview = document.getElementById('pane-preview');
     const divider = document.getElementById('divider');
 
     const editor = document.getElementById('editor');
     const noteArea = document.getElementById('note-area');
+    const previewScroll = document.getElementById('preview-scroll');
+    const previewContent = document.getElementById('preview-content');
+    const dropOverlay = document.getElementById('drop-overlay');
     const copyBtn = document.getElementById('copy-btn');
 
     const linkBar = document.getElementById('link-bar');
@@ -53,13 +65,13 @@
     const linkRemoveBtn = document.getElementById('link-remove-btn');
     const linkCancelBtn = document.getElementById('link-cancel-btn');
     const formatButtons = Array.from(document.querySelectorAll('.fmt-btn'));
+    const modeButtons = Array.from(document.querySelectorAll('.mode-seg-btn'));
 
     const fileInput = document.getElementById('file-input');
     const fontSizeSelect = document.getElementById('font-size');
     const themeBtn = document.getElementById('theme-btn');
     const openBtn = document.getElementById('open-btn');
     const downloadBtn = document.getElementById('download-btn');
-    const modeBtn = document.getElementById('mode-btn');
     const statusText = document.getElementById('status');
 
     // --- Storage helpers (chrome.storage.local with localStorage fallback) ---
@@ -196,6 +208,16 @@
         return sanitizeFileName(title, ext);
     }
 
+    function normalizeMode(mode) {
+        return VALID_MODES.has(mode) ? mode : 'plain';
+    }
+
+    function getCurrentWorkspaceMode() {
+        if (workspace.classList.contains('split-mode')) return 'split';
+        if (workspace.classList.contains('preview-mode')) return 'preview';
+        return 'plain';
+    }
+
     function sanitizeNotesList(rawNotes) {
         if (!Array.isArray(rawNotes)) return [];
         const seenIds = new Set();
@@ -212,7 +234,7 @@
             }
             seenIds.add(id);
 
-            const mode = item.mode === 'split' ? 'split' : 'plain';
+            const mode = normalizeMode(item.mode);
             const fileExt = item.fileExt === '.md' || mode === 'split' ? '.md' : '.txt';
 
             valid.push({
@@ -277,25 +299,117 @@
     function applySplitRatio(ratio) {
         const clamped = Math.min(80, Math.max(20, Number(ratio) || 50));
         splitRatio = clamped;
-        paneLeft.style.flexBasis = `${clamped}%`;
-        paneRight.style.flexBasis = `${100 - clamped}%`;
+        const mode = getCurrentWorkspaceMode();
+        if (mode === 'preview') {
+            paneRight.style.flexBasis = `${clamped}%`;
+            panePreview.style.flexBasis = `${100 - clamped}%`;
+        } else {
+            paneLeft.style.flexBasis = `${clamped}%`;
+            paneRight.style.flexBasis = `${100 - clamped}%`;
+        }
         return clamped;
     }
 
     function applyWorkspaceMode(mode) {
-        const isSplit = mode === 'split';
+        const resolved = normalizeMode(mode);
+        const isSplit = resolved === 'split';
+        const isPreview = resolved === 'preview';
+
         workspace.classList.toggle('split-mode', isSplit);
-        modeBtn.classList.toggle('active', isSplit);
-        modeBtn.setAttribute('aria-pressed', String(isSplit));
-        noteArea.placeholder = isSplit ? PLACEHOLDER_SPLIT : PLACEHOLDER_PLAIN;
-        if (isSplit) {
+        workspace.classList.toggle('preview-mode', isPreview);
+
+        for (const btn of modeButtons) {
+            const isActive = btn.dataset.mode === resolved;
+            btn.classList.toggle('active', isActive);
+            btn.setAttribute('aria-pressed', String(isActive));
+        }
+
+        noteArea.placeholder = isSplit
+            ? PLACEHOLDER_SPLIT
+            : isPreview
+                ? PLACEHOLDER_PREVIEW
+                : PLACEHOLDER_PLAIN;
+
+        if (isSplit || isPreview) {
             applySplitRatio(splitRatio);
-        } else {
+        }
+        if (!isSplit) {
             closeLinkBar(false);
         }
     }
 
-    // --- Bidirectional Markdown Sync ---
+    // --- Bidirectional Markdown Sync & Read-Only Preview ---
+
+    function clearAnchorHighlight() {
+        if (anchorHighlightTimer !== null) {
+            clearTimeout(anchorHighlightTimer);
+            anchorHighlightTimer = null;
+        }
+        if (anchorHighlightEl) {
+            anchorHighlightEl.classList.remove('md-anchor-highlight');
+            anchorHighlightEl = null;
+        }
+    }
+
+    function renderMarkdownToPreview(markdown, { preserveScroll = false } = {}) {
+        const prevScrollTop = preserveScroll && previewScroll ? previewScroll.scrollTop : 0;
+        clearAnchorHighlight();
+        previewContent.replaceChildren();
+        const fragment = markdownToFragment(markdown || '', document, { mode: 'preview' });
+        if (fragment) {
+            previewContent.appendChild(fragment);
+        }
+        if (preserveScroll && previewScroll) {
+            previewScroll.scrollTop = prevScrollTop;
+        }
+    }
+
+    function findPreviewAnchorHeading(rawHash) {
+        if (!rawHash) return null;
+        let decoded = rawHash;
+        try {
+            decoded = decodeURIComponent(rawHash);
+        } catch (_) {
+            decoded = rawHash;
+        }
+        const target = decoded.trim().toLowerCase();
+        if (!target) return null;
+        const collapsedTarget = target.replace(/-+/g, '-');
+
+        const headings = previewContent.querySelectorAll('[data-md-anchor]');
+        let relaxedMatch = null;
+        for (const el of headings) {
+            const slug = (el.getAttribute('data-md-anchor') || '').toLowerCase();
+            if (slug === target) {
+                return el;
+            }
+            if (!relaxedMatch && slug.replace(/-+/g, '-') === collapsedTarget) {
+                relaxedMatch = el;
+            }
+        }
+        return relaxedMatch;
+    }
+
+    function getScrollRatio(el) {
+        if (!el) return 0;
+        const max = el.scrollHeight - el.clientHeight;
+        if (max <= 0) return 0;
+        return Math.min(1, Math.max(0, el.scrollTop / max));
+    }
+
+    function restoreScrollRatio(el, ratio) {
+        if (!el) return;
+        if (!Number.isFinite(ratio) || ratio <= 0) {
+            el.scrollTop = 0;
+            return;
+        }
+        requestAnimationFrame(() => {
+            const max = el.scrollHeight - el.clientHeight;
+            if (max > 0) {
+                el.scrollTop = Math.round(max * ratio);
+            }
+        });
+    }
 
     function isEditorEffectivelyEmpty() {
         const text = (editor.textContent || '').replace(/\u00A0/g, ' ').trim();
@@ -330,8 +444,11 @@
         previewTimer = setTimeout(() => {
             previewTimer = null;
             const note = getActiveNote();
-            if (note && note.mode === 'split') {
+            if (!note) return;
+            if (note.mode === 'split') {
                 renderMarkdownToEditor(noteArea.value);
+            } else if (note.mode === 'preview') {
+                renderMarkdownToPreview(noteArea.value, { preserveScroll: true });
             }
         }, 120);
     }
@@ -442,6 +559,12 @@
                 badge.textContent = 'MD';
                 badge.title = 'Markdown Helper active';
                 tab.appendChild(badge);
+            } else if (note.mode === 'preview') {
+                const badge = document.createElement('span');
+                badge.className = 'tab-badge tab-badge-preview';
+                badge.textContent = 'VIEW';
+                badge.title = 'Markdown Preview active';
+                tab.appendChild(badge);
             }
 
             const closeBtn = document.createElement('span');
@@ -472,20 +595,28 @@
 
     function loadActiveNote(focusTarget = false) {
         cancelPendingPreview();
+        clearAnchorHighlight();
         closeLinkBar(false);
 
         const note = getActiveNote();
         const content = note ? note.content : '';
-        const mode = note && note.mode === 'split' ? 'split' : 'plain';
+        const mode = normalizeMode(note ? note.mode : 'plain');
 
         noteArea.value = content;
         applyWorkspaceMode(mode);
 
         if (mode === 'split') {
+            previewContent.replaceChildren();
             renderMarkdownToEditor(content);
             if (focusTarget) editor.focus();
+        } else if (mode === 'preview') {
+            editor.replaceChildren();
+            renderMarkdownToPreview(content);
+            if (previewScroll) previewScroll.scrollTop = 0;
+            if (focusTarget) noteArea.focus();
         } else {
             editor.replaceChildren();
+            previewContent.replaceChildren();
             if (focusTarget) noteArea.focus();
         }
     }
@@ -503,7 +634,7 @@
     function createAndOpenNote(title, content, fileExt = '.txt', mode = 'plain') {
         cancelPendingPreview();
         saveCurrentNote();
-        const resolvedMode = mode === 'split' ? 'split' : 'plain';
+        const resolvedMode = normalizeMode(mode);
         const resolvedExt = fileExt === '.md' || resolvedMode === 'split' ? '.md' : '.txt';
         const newNote = {
             id: generateId(),
@@ -588,31 +719,63 @@
         });
     }
 
-    function toggleSplitMode() {
+    function setActiveMode(nextMode) {
         const note = getActiveNote();
         if (!note) return;
 
+        const targetMode = normalizeMode(nextMode);
+        const prevMode = normalizeMode(note.mode);
+        if (prevMode === targetMode) {
+            if (targetMode === 'split') editor.focus();
+            else noteArea.focus();
+            return;
+        }
+
+        const scrollRatio = getScrollRatio(noteArea);
+
         cancelPendingPreview();
+        clearAnchorHighlight();
         saveCurrentNote();
 
-        const enteringSplit = note.mode !== 'split';
-        note.mode = enteringSplit ? 'split' : 'plain';
-        if (enteringSplit) {
+        note.mode = targetMode;
+        if (targetMode === 'split') {
             note.fileExt = '.md';
         }
 
-        applyWorkspaceMode(note.mode);
+        applyWorkspaceMode(targetMode);
 
-        if (enteringSplit) {
+        if (targetMode === 'split') {
+            previewContent.replaceChildren();
             renderMarkdownToEditor(note.content);
             editor.focus();
+            restoreScrollRatio(noteArea, scrollRatio);
+        } else if (targetMode === 'preview') {
+            editor.replaceChildren();
+            renderMarkdownToPreview(note.content);
+            noteArea.focus({ preventScroll: true });
+            restoreScrollRatio(noteArea, scrollRatio);
+            restoreScrollRatio(previewScroll, scrollRatio);
         } else {
             editor.replaceChildren();
-            noteArea.focus();
+            previewContent.replaceChildren();
+            noteArea.focus({ preventScroll: true });
+            restoreScrollRatio(noteArea, scrollRatio);
         }
 
         renderTabs();
         saveAllData();
+    }
+
+    function togglePreviewMode() {
+        const note = getActiveNote();
+        if (!note) return;
+        setActiveMode(note.mode === 'preview' ? 'plain' : 'preview');
+    }
+
+    function toggleSplitMode() {
+        const note = getActiveNote();
+        if (!note) return;
+        setActiveMode(note.mode === 'split' ? 'plain' : 'split');
     }
 
     // --- DOM & Selection Helpers (Rich Text Pane) ---
@@ -1096,6 +1259,78 @@
 
     // --- Copy & File I/O ---
 
+    async function copyTextToClipboard(text) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (_) {
+            const temp = document.createElement('textarea');
+            temp.className = 'copy-fallback';
+            temp.value = text;
+            temp.setAttribute('readonly', '');
+            document.body.appendChild(temp);
+            temp.select();
+            let copied = false;
+            try {
+                copied = document.execCommand('copy');
+            } catch (__) {
+                copied = false;
+            }
+            document.body.removeChild(temp);
+            return copied;
+        }
+    }
+
+    async function copyCodeBlock(button) {
+        const block = button.closest('.md-code-block');
+        if (!block) return;
+        const codeEl = block.querySelector('pre code') || block.querySelector('pre');
+        const text = codeEl ? codeEl.textContent || '' : '';
+        if (!text) return;
+
+        await copyTextToClipboard(text);
+        const existingTimer = codeCopyTimers.get(button);
+        if (existingTimer) {
+            clearTimeout(existingTimer);
+        }
+        button.textContent = 'Copied!';
+        const timer = setTimeout(() => {
+            button.textContent = 'Copy';
+            codeCopyTimers.delete(button);
+        }, 1400);
+        codeCopyTimers.set(button, timer);
+    }
+
+    function handlePreviewClick(e) {
+        const copyButton = e.target && e.target.closest ? e.target.closest('.md-code-copy-btn') : null;
+        if (copyButton && previewContent.contains(copyButton)) {
+            e.preventDefault();
+            copyCodeBlock(copyButton);
+            return;
+        }
+
+        const anchor = e.target && e.target.closest ? e.target.closest('a') : null;
+        if (!anchor || !previewContent.contains(anchor)) return;
+
+        const href = (anchor.getAttribute('href') || '').trim();
+        if (!href || !isSafeUrl(href)) {
+            e.preventDefault();
+            return;
+        }
+
+        if (href.startsWith('#')) {
+            e.preventDefault();
+            const heading = findPreviewAnchorHeading(href.slice(1));
+            if (heading) {
+                clearAnchorHighlight();
+                heading.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                heading.classList.add('md-anchor-highlight');
+                anchorHighlightEl = heading;
+                anchorHighlightTimer = setTimeout(clearAnchorHighlight, 1200);
+            }
+        }
+    }
+
     async function copyMarkdown() {
         const text = noteArea.value;
         if (!text) {
@@ -1176,38 +1411,130 @@
         }
     }
 
-    function handleOpenFile(e) {
-        const file = e.target.files && e.target.files[0];
-        if (!file) return;
+    function readFileAsText(file) {
+        return new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = ev => {
+                if (typeof ev.target.result !== 'string') {
+                    reject(new Error('Failed to read file as text'));
+                    return;
+                }
+                resolve(ev.target.result);
+            };
+            reader.onerror = () => reject(reader.error || new Error('File read error'));
+            reader.readAsText(file);
+        });
+    }
 
-        if (typeof file.size === 'number' && file.size > MAX_FILE_SIZE_BYTES) {
-            fileInput.value = '';
-            setStatus('File too large (max 2 MB)', 2500);
-            alert('File is too large. Maximum supported size is 2 MB.');
-            return;
+    async function openFileFromDisk(file, { silentAlert = false } = {}) {
+        if (!file || typeof file.name !== 'string' || !SUPPORTED_FILE_EXT_RE.test(file.name)) {
+            setStatus('Only .txt and .md files are supported', 2500);
+            return false;
         }
 
-        const reader = new FileReader();
-        reader.onload = ev => {
-            if (typeof ev.target.result !== 'string') {
-                setStatus('Failed to open file', 2500);
+        if (typeof file.size === 'number' && file.size > MAX_FILE_SIZE_BYTES) {
+            setStatus('File too large (max 2 MB)', 2500);
+            if (!silentAlert) {
+                alert('File is too large. Maximum supported size is 2 MB.');
+            }
+            return false;
+        }
+
+        try {
+            const text = await readFileAsText(file);
+            const fileExt = /\.md$/i.test(file.name) ? '.md' : '.txt';
+            const title = sanitizeTitle(file.name.replace(SUPPORTED_FILE_EXT_RE, ''), 'Untitled');
+            createAndOpenNote(title, text, fileExt, 'plain');
+            return true;
+        } catch (err) {
+            setStatus('Failed to open file', 2500);
+            console.error('Failed to read file:', err);
+            return false;
+        }
+    }
+
+    async function handleOpenFile(e) {
+        const file = e.target.files && e.target.files[0];
+        fileInput.value = '';
+        if (!file) return;
+        await openFileFromDisk(file);
+    }
+
+    function hasDraggedFiles(e) {
+        const types = e.dataTransfer && e.dataTransfer.types;
+        return Boolean(types && Array.from(types).includes('Files'));
+    }
+
+    function showDropOverlay() {
+        if (dropOverlay) {
+            dropOverlay.hidden = false;
+        }
+    }
+
+    function hideDropOverlay() {
+        dragDepth = 0;
+        if (dropOverlay) {
+            dropOverlay.hidden = true;
+        }
+    }
+
+    function initDragAndDrop() {
+        window.addEventListener('dragenter', e => {
+            if (!hasDraggedFiles(e)) return;
+            e.preventDefault();
+            dragDepth += 1;
+            showDropOverlay();
+        });
+
+        window.addEventListener('dragover', e => {
+            if (!hasDraggedFiles(e)) return;
+            e.preventDefault();
+            if (e.dataTransfer) {
+                e.dataTransfer.dropEffect = 'copy';
+            }
+            showDropOverlay();
+        });
+
+        window.addEventListener('dragleave', () => {
+            if (dragDepth > 0) {
+                dragDepth -= 1;
+                if (dragDepth === 0) {
+                    hideDropOverlay();
+                }
+            }
+        });
+
+        window.addEventListener('blur', hideDropOverlay);
+
+        window.addEventListener('drop', async e => {
+            if (!hasDraggedFiles(e)) return;
+            e.preventDefault();
+            hideDropOverlay();
+
+            const files = e.dataTransfer && e.dataTransfer.files
+                ? Array.from(e.dataTransfer.files)
+                : [];
+            if (files.length === 0) return;
+
+            const supported = files.filter(
+                f => f && typeof f.name === 'string' && SUPPORTED_FILE_EXT_RE.test(f.name)
+            );
+            if (supported.length === 0) {
+                setStatus('Only .txt and .md files are supported', 2500);
                 return;
             }
-            const fileExt = /\.md$/i.test(file.name) ? '.md' : '.txt';
-            const title = sanitizeTitle(file.name.replace(/\.(txt|md)$/i, ''), 'Untitled');
-            const activeNote = getActiveNote();
-            const openMode =
-                fileExt === '.md' && activeNote && activeNote.mode === 'split'
-                    ? 'split'
-                    : 'plain';
-            createAndOpenNote(title, ev.target.result, fileExt, openMode);
-        };
-        reader.onerror = () => {
-            setStatus('Failed to open file', 2500);
-            console.error('Failed to read file:', reader.error);
-        };
-        reader.readAsText(file);
-        fileInput.value = '';
+
+            const batch = supported.slice(0, MAX_DROPPED_FILES);
+            let openedCount = 0;
+            for (const file of batch) {
+                const ok = await openFileFromDisk(file, { silentAlert: batch.length > 1 });
+                if (ok) openedCount += 1;
+            }
+
+            if (openedCount > 0 && (supported.length < files.length || supported.length > MAX_DROPPED_FILES)) {
+                setStatus(`Opened ${openedCount} file${openedCount === 1 ? '' : 's'}`, 2200);
+            }
+        });
     }
 
     // --- Event Listeners ---
@@ -1228,18 +1555,23 @@
         storageSet({ fontSize: size });
     });
 
-    modeBtn.addEventListener('click', toggleSplitMode);
+    for (const btn of modeButtons) {
+        btn.addEventListener('click', () => {
+            setActiveMode(btn.dataset.mode);
+        });
+    }
     copyBtn.addEventListener('click', copyMarkdown);
     downloadBtn.addEventListener('click', saveAsFile);
     openBtn.addEventListener('click', () => fileInput.click());
     fileInput.addEventListener('change', handleOpenFile);
+    previewContent.addEventListener('click', handlePreviewClick);
 
-    // Textarea input (Plain Mode + editable right pane in Split Mode)
+    // Textarea input (Plain Mode + editable Markdown pane in Preview & Split modes)
     noteArea.addEventListener('input', () => {
         saveCurrentNote();
         scheduleSave();
         const note = getActiveNote();
-        if (note && note.mode === 'split') {
+        if (note && (note.mode === 'split' || note.mode === 'preview')) {
             schedulePreviewRender();
         }
     });
@@ -1276,11 +1608,18 @@
         }
     });
 
-    // Global shortcut: Ctrl+Shift+M / Cmd+Shift+M toggles MD Helper
+    // Global shortcuts: Ctrl+Shift+E (Preview), Ctrl+Shift+M (MD Helper)
     document.addEventListener('keydown', e => {
-        if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'm') {
-            e.preventDefault();
-            toggleSplitMode();
+        if (isRenaming) return;
+        if ((e.ctrlKey || e.metaKey) && e.shiftKey && !e.altKey) {
+            const key = e.key.toLowerCase();
+            if (key === 'm') {
+                e.preventDefault();
+                toggleSplitMode();
+            } else if (key === 'e') {
+                e.preventDefault();
+                togglePreviewMode();
+            }
         }
     });
 
@@ -1444,20 +1783,29 @@
                         activeNote.content = localContent;
                     } else {
                         const contentChanged = noteArea.value !== activeNote.content;
-                        const prevSplit = workspace.classList.contains('split-mode');
-                        const nextSplit = activeNote.mode === 'split';
+                        const prevMode = getCurrentWorkspaceMode();
+                        const nextMode = normalizeMode(activeNote.mode);
                         if (contentChanged) {
                             noteArea.value = activeNote.content;
                         }
-                        if (prevSplit !== nextSplit) {
-                            applyWorkspaceMode(activeNote.mode);
-                            if (nextSplit) {
+                        if (prevMode !== nextMode) {
+                            applyWorkspaceMode(nextMode);
+                            if (nextMode === 'split') {
+                                previewContent.replaceChildren();
                                 renderMarkdownToEditor(activeNote.content);
+                            } else if (nextMode === 'preview') {
+                                editor.replaceChildren();
+                                renderMarkdownToPreview(activeNote.content);
                             } else {
                                 editor.replaceChildren();
+                                previewContent.replaceChildren();
                             }
-                        } else if (nextSplit && contentChanged) {
-                            renderMarkdownToEditor(activeNote.content);
+                        } else if (contentChanged) {
+                            if (nextMode === 'split') {
+                                renderMarkdownToEditor(activeNote.content);
+                            } else if (nextMode === 'preview') {
+                                renderMarkdownToPreview(activeNote.content, { preserveScroll: true });
+                            }
                         }
                     }
                 } else {
@@ -1481,6 +1829,7 @@
     }
 
     initDividerResize();
+    initDragAndDrop();
 
     storageGet(['allNotes', 'lastActiveId', 'theme', 'fontSize', 'splitRatio'], (data, hadError) => {
         if (hadError) {

@@ -68,7 +68,7 @@
             class="split-divider"
             role="separator"
             aria-orientation="vertical"
-            aria-label="Resize rich text and markdown panes"
+            aria-label="Resize workspace panes"
             title="Drag to resize · Double-click to reset"
         ></div>
 
@@ -85,7 +85,28 @@
                 placeholder="Start typing..."
             ></textarea>
         </section>
+
+        <section class="pane pane-preview" id="pane-preview" aria-label="Markdown preview pane">
+            <header class="pane-header" id="preview-pane-header">
+                <span class="pane-title">Preview</span>
+                <span class="pane-hint">Live read-only Markdown view</span>
+            </header>
+
+            <div class="preview-scroll" id="preview-scroll">
+                <article
+                    id="preview-content"
+                    class="markdown-preview"
+                    tabindex="-1"
+                    aria-label="Rendered Markdown preview"
+                    data-placeholder="Start typing Markdown on the left to see the live preview here."
+                ></article>
+            </div>
+        </section>
     </main>
+
+    <div class="drop-overlay" id="drop-overlay" hidden aria-hidden="true">
+        <div class="drop-overlay-card">Drop .md or .txt file to open in a new tab</div>
+    </div>
 
     <footer class="toolbar" role="toolbar" aria-label="Notepad controls">
         <input type="file" id="file-input" accept=".txt,.md,text/plain,text/markdown">
@@ -102,7 +123,12 @@
         <button type="button" id="theme-btn">Dark Mode</button>
         <button type="button" id="open-btn">Open File</button>
         <button type="button" id="download-btn">Save As...</button>
-        <button type="button" id="mode-btn" title="Toggle Rich Text to Markdown helper (Ctrl+Shift+M)" aria-pressed="false">MD Helper</button>
+
+        <div class="mode-switcher" id="mode-switcher" role="group" aria-label="View mode">
+            <button type="button" class="mode-seg-btn active" data-mode="plain" aria-pressed="true" title="Plain text editor">Plain</button>
+            <button type="button" class="mode-seg-btn" data-mode="preview" aria-pressed="false" title="Markdown preview (Ctrl+Shift+E)">Preview</button>
+            <button type="button" class="mode-seg-btn" data-mode="split" aria-pressed="false" title="Rich Text to Markdown helper (Ctrl+Shift+M)">MD Helper</button>
+        </div>
 
         <span id="status" aria-live="polite">Auto-saved</span>
 
